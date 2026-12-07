@@ -1,0 +1,30 @@
+{
+ "files": [
+  {
+   "file": "adapted (HF, tr\u01b0\u1edbc export \u00b7 c\u00f9ng task)",
+   "size_mb": null,
+   "pass_k": 0.9333,
+   "pass1": 0.9778,
+   "format": 1.0
+  },
+  {
+   "file": "n21-f16.gguf",
+   "size_mb": 1198.2,
+   "pass_k": 0.2667,
+   "pass1": 0.4,
+   "format": 0.8701
+  },
+  {
+   "file": "n21-Q8_0.gguf",
+   "size_mb": 639.4,
+   "pass_k": 0.3,
+   "pass1": 0.4222,
+   "format": 0.8954
+  }
+ ],
+ "template_in_gguf": true,
+ "same_task_ids": true,
+ "template_kwargs_sent": false,
+ "track": "logix",
+ "bench": null
+}

@@ -36,3 +36,37 @@ Chat template nằm đầy đủ trong GGUF (`template_in_gguf = true`, 4.168 k�
 - Quy mô mẫu đánh giá còn khiêm tốn (60 dev tasks ở mục 3, 30 dev tasks ở mục 4) và `k = 3` ở `temperature = 0.7` nên biên dao động sampling vẫn ở mức ±1–2 task (~3–6%).
 - Chỉ chạy trên một `seed = 21` cố định và một cấu hình siêu tham số; chưa đánh giá phương sai khi đổi seed.
 - Dữ liệu LogiX-VN là synthetic với 6 tool và 5 luật cố định; ngoài regression trên `sql` (vẫn chung miền LogiX), chưa đo ảnh hưởng của adapter lên các tác vụ ngôn ngữ tổng quát ngoài miền.
+
+## 6 · Thí nghiệm Bonus (+10 điểm · bằng chứng lưu tại `results/bonus/`)
+
+### 6.1 · Export với `--no-template-kwargs` (+2 · `results/bonus/b1/`)
+So sánh cùng 2 file GGUF (`n21-f16.gguf`, `n21-Q8_0.gguf`) trên cùng 30 dev tasks `tool` (`k = 3`), chỉ khác việc không gửi `enable_thinking=false` (`template_kwargs_sent = false`):
+
+| File GGUF | Có `enable_thinking=false` (`pass^3` / `pass^1` / `format` / `tok/solved`) | `--no-template-kwargs` (`pass^3` / `pass^1` / `format` / `tok/solved`) |
+|---|---|---|
+| `n21-f16.gguf` | `0.97` / `0.99` / `1.00` / `2991` | **`0.27` (`0.2667`)** / `0.40` / `0.87` / `4658` |
+| `n21-Q8_0.gguf` | `0.97` / `0.99` / `1.00` / `2991` | **`0.30` (`0.3000`)** / `0.42` / `0.90` / `4378` |
+
+**Giải thích:** Bỏ `enable_thinking=false` làm `llama-server --jinja` bật lại thinking mode mặc định của Qwen3, gây lệch prefix so với lúc train (`<think>\n\n</think>\n\n`) và khiến model tiêu hao token sinh `<think>...</think>` rồi bị cắt trước khi hoàn tất câu trả lời (`"không có câu trả lời cuối"` chiếm 41–42 lượt hỏng, `format` tụt từ `1.00` xuống `0.87–0.90`). Dù cùng file trọng số, chỉ lệch một cờ template phía server đã làm mất gần 70 điểm % `pass^3`.
+
+### 6.2 · So sánh `--target q_proj,v_proj` vs `all-linear` ở số tham số tương đương (+3 · `results/bonus/b2/`)
+Trên Qwen3-0.6B (28 lớp), `all-linear` (`r = 16, α = 32`) có `10,092,544` tham số; chọn `q_proj,v_proj` với **`r = 70, α = 140`** (giữ nguyên α/r = 2, `lr = 2e-4`, 1 epoch) cho **`10,035,200`** tham số (tương đương 99.43%):
+
+| Cấu hình | Trainable params | Thời gian train | `tool` (`zero`) `pass^3` / `pass^1` / `tok/solved` | `sql` regression (`few`) `pass^3` / `pass^1` / `format` |
+|---|---|---|---|---|
+| `all-linear` (`r=16, α=32`) | `10,092,544` (1.67%) | 5.6 phút | `0.95` / `0.98` / `3441` | **`0.37` (`0.3667`)** / `0.43` / `0.99` |
+| `q_proj,v_proj` (`r=70, α=140`) | `10,035,200` (1.66%) | 4.5 phút | **`1.00` (`1.0000`)** / `1.00` / `3396` | `0.25` (`0.2500`) / `0.36` / `0.99` |
+
+**Nhận xét:** Ở bài toán LogiX `tool` (nơi 5 luật và 6 schema đã có sẵn trong prompt, việc chính là chú ý đúng trường trong `<tool_response>` để định tuyến tool), `q_proj,v_proj` rank cao (`r = 70`) đạt tới `1.00` (180/180 lượt PASS) và train nhanh hơn ~20%. Tuy nhiên, trên contract không được train (`sql`), `all-linear` giữ chất lượng tốt hơn rõ rệt (`0.37` vs `0.25`, chênh +12 điểm %), cho thấy phân bổ cập nhật nhẹ trên toàn bộ Attention + MLP ít làm xáo trộn năng lực ngoài tác vụ train hơn là dồn rank rất lớn vào riêng `q_proj,v_proj`.
+
+### 6.3 · Train cả hai contract `--contracts tool sql` (+5 · `results/bonus/b3/`)
+Train cùng cấu hình chuẩn (`r = 16, α = 32, all-linear, lr = 2e-4, 1 epoch`) trên **1.407 dòng** (`1.040` tool + `367` sql, 3.8% supervised tokens, 7.3 phút), đánh giá trên cùng 60 dev tasks (`k = 3`, `live`):
+
+| Mô hình | `tool` (`zero`) `pass^3` / `tok/solved` | `sql` (`zero`) `pass^3` / `tok/solved` | `sql` (`few`) `pass^3` / `tok/solved` |
+|---|---|---|---|
+| `base` | `0.08` / `16215` (`few`: `0.27` / `13245`) | — | `0.17` / `1748` |
+| `n21-lora` (`tool` only) | `0.95` / `3441` | — | `0.37` / `1179` |
+| `n21-both` (`tool + sql`) | **`0.97` (`0.9667`)** / `3434` | **`0.97` (`0.9667`)** / **`297`** | `0.82` (`0.8167`) / `614` |
+
+**Nhận xét:** Multi-task SFT trên cả hai contract không gây tranh chấp dung lượng: `tool` giữ vững (`0.95 → 0.97`), trong khi `sql (zero)` tăng vọt lên **`0.97`** (`pass^1 = 0.98`, `format = 1.00`) với chi phí chỉ `297` token/lượt giải đúng (rẻ hơn 5.9 lần `base-sql-few`). Đáng chú ý, `both-sql-zero` (`0.97`) vượt xa `both-sql-few` (`0.82`) do adapter được train ở định dạng `zero-shot` nên nhồi thêm ví dụ `few-shot` gây lệch phân phối prompt.
+**Khi đã train cả 2 contract thì đo regression bằng gì?** Do LogiX không còn contract nội bộ chưa train, ta phải đo regression bằng **tập đánh giá ngoài tập train (out-of-distribution)** gồm: (1) một tác vụ nghiệp vụ mới chưa train (ví dụ tóm tắt khiếu nại / trả lời chính sách tiếng Việt tự nhiên không gọi tool), (2) benchmark năng lực tổng quát chuẩn (như IFEval, GSM8K, MMLU hoặc hội thoại tự do) để phát hiện *catastrophic forgetting*, và (3) bộ câu hỏi giao tiếp thông thường để kiểm tra *mode collapse* (model có bị ám ảnh sinh thừa `<tool_call>` hoặc ```` ```sql ```` khi không cần thiết không).
